@@ -5,8 +5,8 @@ import java.net.URL
 
 class HttpLocatorTransport(
     private val endpoint: String,
-    private val connectTimeoutMillis: Int = 500,
-    private val readTimeoutMillis: Int = 1_000,
+    private val connectTimeoutMillis: Int = 1_500,
+    private val readTimeoutMillis: Int = 5_000,
     private val maxAttempts: Int = 4,
 ) : LocatorTransport {
     override fun hitTest(x: Int, y: Int): String {

@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>io.github.nianzixin.compose-code-locator</id>
     <name>Compose Code Locator</name>
-    <version>0.1.4-rabbit3-local.5</version>
+    <version>0.1.4-rabbit3-local.6</version>
     <vendor url="https://github.com/nianzixin/compose-code-locator">nianzixin</vendor>
     <idea-version since-build="262.10968.63" until-build="262.*" />
 
