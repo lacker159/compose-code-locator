@@ -1,6 +1,7 @@
 package dev.codelocator.studio.client
 
 import dev.codelocator.studio.model.HitCandidate
+import dev.codelocator.studio.model.LocatorSnapshot
 
 class LocatorClient {
     constructor() : this(InMemoryLocatorTransport())
@@ -10,6 +11,8 @@ class LocatorClient {
     }
 
     private val transport: LocatorTransport
+
+    fun snapshot(): LocatorSnapshot? = transport.snapshot()?.let(LocatorProtocol::parseSnapshot)
 
     fun hitTest(x: Int, y: Int): List<HitCandidate> {
         val raw = transport.hitTest(x, y)

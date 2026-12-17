@@ -136,10 +136,15 @@ private fun verifyJsonEscaping() {
                 text = "Line 1\nLine \"2\"",
                 role = "button",
                 composableName = "QuoteComposable",
+                  parentId = 2,
+                  childIds = listOf(5, 6),
             ),
         ),
     )
 
     check(json.contains("\"sourceId\":4")) { "Source id was not encoded: $json" }
+    check(json.contains("\"parentId\":2") && json.contains("\"childIds\":[5, 6]")) {
+        "Snapshot hierarchy was not encoded: $json"
+    }
     check(json.contains("Line 1\\nLine \\\"2\\\"")) { "Newline or quote was not escaped: $json" }
 }

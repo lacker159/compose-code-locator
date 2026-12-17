@@ -9,11 +9,13 @@ import dev.codelocator.studio.device.AdbPortForwarder
 import dev.codelocator.studio.device.DeviceDescriptor
 import dev.codelocator.studio.device.DeviceDiscovery
 import dev.codelocator.studio.device.ForegroundPackageResolver
+import dev.codelocator.studio.intellij.LocatorHierarchy
 import dev.codelocator.studio.source.StudioSourceIndex
 import java.nio.file.Files
 
 fun main() {
     verifyHitTestParsing()
+    verifySnapshotHierarchy()
     verifyFallbackTransportSwitchesAfterPrimaryFailure()
     verifyStudioSourceIndexRejectsInvalidLocations()
     verifyClientFiltersToTopWindow()
@@ -22,6 +24,29 @@ fun main() {
     verifyDeviceScopedForwardPorts()
     verifyForwarderClearsStaleMapping()
     println("Studio protocol verification passed")
+}
+
+private fun verifySnapshotHierarchy() {
+    val snapshot = LocatorProtocol.parseSnapshot(
+        """
+        {"nodes":[
+          {"id":1,"windowId":10,"parentId":null,"childIds":[2]},
+          {"id":2,"windowId":10,"parentId":1,"childIds":[3]},
+          {"id":3,"windowId":10,"parentId":2,"childIds":[],"semanticsTag":"target"},
+          {"id":3,"windowId":20,"parentId":null,"childIds":[]}
+        ]}
+        """.trimIndent(),
+    )
+    check(snapshot.hasHierarchy)
+    val tree = LocatorHierarchy(snapshot)
+    val target = snapshot.nodes[2]
+    check(target.semanticsTag == "target" && target.parentId == 2L)
+    check(tree.pathFor(target)?.pathCount == 5)
+    check(tree.pathFor(snapshot.nodes[3])?.pathCount == 3)
+
+    val legacy = LocatorProtocol.parseSnapshot("""{"nodes":[{"id":1,"windowId":10}]}""")
+    check(!legacy.hasHierarchy)
+    check(LocatorHierarchy(legacy).pathFor(legacy.nodes.single())?.pathCount == 3)
 }
 
 private fun verifyHitTestParsing() {

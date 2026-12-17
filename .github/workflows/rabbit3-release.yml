@@ -1,0 +1,44 @@
+name: Rabbit 3 release
+
+on:
+  push:
+    tags:
+      - "rabbit3-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK 35
+        run: sdkmanager "platforms;android-35"
+      - name: Build plugin and debug runtime
+        run: |
+          ./gradlew --no-daemon -Pcodelocator.studio.useStubs=true \
+            :studio-plugin:verifyStudioPluginPackaging :studio-plugin:verifyStudioProtocol \
+            :locator-runtime:verifyRuntimeProtocol :locator-runtime:jar :locator-runtime-android:assembleDebug
+      - name: Assemble offline kit
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#rabbit3-v}"
+          mkdir -p dist/kit/runtime dist/kit/studio-plugin
+          plugin="compose-code-locator-$version.zip"
+          cp "studio-plugin/build/distributions/$plugin" "dist/kit/studio-plugin/$plugin"
+          cp "dist/kit/studio-plugin/$plugin" dist/
+          cp locator-runtime/build/libs/locator-runtime-0.1.1.jar dist/kit/runtime/locator-runtime.jar
+          cp locator-runtime-android/build/outputs/aar/locator-runtime-android-debug.aar dist/kit/runtime/locator-runtime-android.aar
+          cp LICENSE dist/kit/
+          (cd dist/kit && zip -qr "../compose-code-locator-$version-offline.zip" .)
+          (cd dist && sha256sum ./*.zip > SHA256SUMS)
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip dist/SHA256SUMS --verify-tag --generate-notes

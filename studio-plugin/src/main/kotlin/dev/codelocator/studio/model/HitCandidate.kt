@@ -15,4 +15,6 @@ data class HitCandidate(
     val windowId: Int,
     val windowTitle: String?,
     val windowLayer: Int,
+    val parentId: Long? = null,
+    val childIds: List<Long> = emptyList(),
 )

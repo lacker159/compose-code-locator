@@ -4,7 +4,7 @@ plugins {
     kotlin("jvm")
 }
 
-version = "0.1.4"
+version = "0.1.4-rabbit3-local.4"
 
 kotlin {
     jvmToolchain(17)
@@ -58,9 +58,6 @@ tasks.register<Zip>("buildStudioPluginZip") {
         into("compose-code-locator/lib")
     }
 
-    from(configurations.runtimeClasspath) {
-        into("compose-code-locator/lib")
-    }
 }
 
 tasks.register("verifyStudioPluginPackaging") {
@@ -82,8 +79,8 @@ tasks.register("verifyStudioPluginPackaging") {
         check("compose-code-locator/lib/studio-plugin-${project.version}.jar" in entries) {
             "Plugin ZIP is missing the studio plugin jar: $zipFile"
         }
-        check(entries.any { it.startsWith("compose-code-locator/lib/kotlin-stdlib") && it.endsWith(".jar") }) {
-            "Plugin ZIP is missing Kotlin stdlib runtime jars: $zipFile"
+        check(entries.none { it.startsWith("compose-code-locator/lib/kotlin-stdlib") }) {
+            "Rabbit 3 provides the Kotlin standard library: $zipFile"
         }
         val pluginJar = layout.buildDirectory.file("libs/studio-plugin-${project.version}.jar").get().asFile
         val pluginEntries = ZipFile(pluginJar).use { zip ->

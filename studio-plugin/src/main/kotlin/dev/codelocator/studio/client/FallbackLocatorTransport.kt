@@ -7,18 +7,22 @@ class FallbackLocatorTransport(
 ) : LocatorTransport {
     private var fallbackEnabled = false
 
-    override fun hitTest(x: Int, y: Int): String {
+    override fun hitTest(x: Int, y: Int): String = request { hitTest(x, y) }
+
+    override fun snapshot(): String? = request { snapshot() }
+
+    private fun <T> request(call: LocatorTransport.() -> T): T {
         if (fallbackEnabled) {
-            return fallback.hitTest(x, y)
+            return fallback.call()
         }
         return runCatching {
-            primary.hitTest(x, y)
+            primary.call()
         }.getOrElse { primaryError ->
             if (!switchToFallback()) {
                 throw primaryError
             }
             fallbackEnabled = true
-            fallback.hitTest(x, y)
+            fallback.call()
         }
     }
 }

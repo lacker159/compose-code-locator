@@ -13,6 +13,8 @@ class HttpLocatorTransport(
         return get("$endpoint/hitTest?x=$x&y=$y")
     }
 
+    override fun snapshot(): String = get("$endpoint/snapshot")
+
     private fun get(url: String): String {
         var lastError: Throwable? = null
         repeat(maxAttempts.coerceAtLeast(1)) { attempt ->

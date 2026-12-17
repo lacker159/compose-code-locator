@@ -4,6 +4,7 @@ import dev.codelocator.studio.model.HitCandidate
 import dev.codelocator.studio.model.HitTestResponse
 import dev.codelocator.studio.model.Bounds
 import dev.codelocator.studio.model.HitCandidateOrdering
+import dev.codelocator.studio.model.LocatorSnapshot
 
 object LocatorProtocol {
     fun parseHitTestResponse(raw: String): HitTestResponse {
@@ -11,12 +12,19 @@ object LocatorProtocol {
             ?: return HitTestResponse(x = 0, y = 0, candidates = emptyList())
         val x = root.intOrNull("x") ?: 0
         val y = root.intOrNull("y") ?: 0
-        val candidates = extractCandidates(root)
+        val candidates = extractCandidates(root.array("candidates")).sortedWith(HitCandidateOrdering.byLocationPriority)
         return HitTestResponse(x = x, y = y, candidates = candidates)
     }
 
-    private fun extractCandidates(root: JsonObject): List<HitCandidate> {
-        return root.array("candidates").mapNotNull { value ->
+    fun parseSnapshot(raw: String): LocatorSnapshot {
+        val root = JsonParser.parse(raw) as? JsonObject ?: return LocatorSnapshot(emptyList(), false)
+        val nodes = root.array("nodes")
+        val hasHierarchy = nodes.any { it is JsonObject && it.entries.containsKey("parentId") }
+        return LocatorSnapshot(extractCandidates(nodes), hasHierarchy)
+    }
+
+    private fun extractCandidates(nodes: List<JsonValue>): List<HitCandidate> {
+        return nodes.mapNotNull { value ->
             val candidate = value as? JsonObject ?: return@mapNotNull null
             val id = candidate.longOrNull("id") ?: return@mapNotNull null
             val bounds = parseBounds(candidate.array("bounds"))
@@ -46,8 +54,10 @@ object LocatorProtocol {
                 windowId = windowId,
                 windowTitle = windowTitle,
                 windowLayer = windowLayer,
+                parentId = candidate.longOrNull("parentId"),
+                childIds = candidate.array("childIds").mapNotNull { (it as? JsonNumber)?.raw?.toLongOrNull() },
             )
-        }.sortedWith(HitCandidateOrdering.byLocationPriority).toList()
+        }
     }
 
     private fun parseBounds(raw: List<JsonValue>): Bounds {

@@ -6,6 +6,7 @@ import dev.codelocator.studio.device.LocatorDeviceSession
 import dev.codelocator.studio.device.ScreenshotCapture
 import dev.codelocator.studio.model.HitCandidate
 import dev.codelocator.studio.model.HitCandidateOrdering
+import dev.codelocator.studio.model.LocatorSnapshot
 import dev.codelocator.studio.source.StudioSourceIndex
 import dev.codelocator.studio.ui.ScreenshotSession
 
@@ -37,6 +38,12 @@ class LocatorStudioService(
         return activeClient.hitTest(deviceX, deviceY)
             .map { candidate -> sourceIndex?.resolve(candidate) ?: candidate }
             .sortedForLocation()
+    }
+
+    fun snapshot(): LocatorSnapshot? {
+        val snapshot = requireNotNull(client) { "Connect a device before reading its hierarchy." }.snapshot()
+            ?: return null
+        return snapshot.copy(nodes = snapshot.nodes.map { sourceIndex?.resolve(it) ?: it })
     }
 
     fun disconnect() {

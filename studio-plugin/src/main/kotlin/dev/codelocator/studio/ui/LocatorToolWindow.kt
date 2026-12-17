@@ -8,6 +8,7 @@ import dev.codelocator.studio.device.ForegroundPackageResolver
 import dev.codelocator.studio.device.LocatorDeviceSession
 import dev.codelocator.studio.device.SystemAdbCommandRunner
 import dev.codelocator.studio.navigation.Navigator
+import dev.codelocator.studio.model.LocatorSnapshot
 import dev.codelocator.studio.service.LocatorStudioService
 import dev.codelocator.studio.source.StudioSourceIndex
 import java.io.File
@@ -43,6 +44,8 @@ class LocatorToolWindow(
         val result = actionWithService().onImageClick(x, y, session)
         result.candidates.firstOrNull()?.let(actionWithService()::open)
     }
+
+    fun snapshot(): LocatorSnapshot? = requireStudioService().snapshot()
 
     fun locateCandidates(x: Int, y: Int): LocateResult = actionWithService().onImageClick(x, y, session)
 

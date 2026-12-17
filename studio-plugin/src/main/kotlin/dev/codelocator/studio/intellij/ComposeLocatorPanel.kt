@@ -1,317 +1,358 @@
 package dev.codelocator.studio.intellij
 
-import com.intellij.openapi.project.Project
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.ui.CollectionListModel
-import com.intellij.ui.components.JBScrollPane
+import com.intellij.openapi.project.Project
+import com.intellij.ui.OnePixelSplitter
 import com.intellij.ui.components.JBLabel
-import com.intellij.ui.components.JBList
-import com.intellij.ui.components.JBTextArea
+import com.intellij.ui.components.JBScrollPane
 import dev.codelocator.studio.device.DeviceDescriptor
 import dev.codelocator.studio.model.HitCandidate
+import dev.codelocator.studio.model.LocatorSnapshot
 import dev.codelocator.studio.ui.LocatorToolWindow
+import java.awt.BasicStroke
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
+import java.awt.FlowLayout
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Image
-import java.awt.RenderingHints
+import java.awt.Rectangle
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import javax.swing.BorderFactory
 import javax.swing.JButton
-import javax.swing.JComponent
 import javax.swing.JComboBox
+import javax.swing.JComponent
 import javax.swing.JPanel
-import javax.swing.ListSelectionModel
+import javax.swing.JTable
+import javax.swing.JTree
+import javax.swing.JViewport
+import javax.swing.Scrollable
 import javax.swing.SwingConstants
+import javax.swing.table.DefaultTableCellRenderer
+import javax.swing.table.DefaultTableModel
+import javax.swing.tree.DefaultMutableTreeNode
+import javax.swing.tree.DefaultTreeCellRenderer
+import javax.swing.tree.DefaultTreeModel
+import javax.swing.tree.TreePath
+import javax.swing.tree.TreeSelectionModel
 
-class ComposeLocatorPanel(
-    project: Project,
-) : JPanel(BorderLayout(8, 8)) {
-    private val statusLabel = JBLabel("Idle")
+class ComposeLocatorPanel(project: Project) : JPanel(BorderLayout(6, 6)) {
+    private val statusLabel = JBLabel("正在读取设备…")
     private val deviceComboBox = JComboBox<DeviceDescriptor>()
-    private val candidateModel = CollectionListModel<CandidateRow>()
-    private val candidateList = JBList(candidateModel).apply {
-        selectionMode = ListSelectionModel.SINGLE_SELECTION
+    private val captureButton = JButton("抓取")
+    private val hierarchyTitle = JBLabel("布局层级")
+    private var hierarchy: LocatorHierarchy? = null
+    private var hasCapturedNodes = false
+    private var selectedCandidate: HitCandidate? = null
+    private var captureInProgress = false
+    private var requestId = 0
+    private val hierarchyTree = JTree(DefaultMutableTreeNode()).apply {
+        isRootVisible = false
+        showsRootHandles = true
+        selectionModel.selectionMode = TreeSelectionModel.SINGLE_TREE_SELECTION
+        cellRenderer = object : DefaultTreeCellRenderer() {
+            override fun getTreeCellRendererComponent(
+                tree: JTree, value: Any?, selected: Boolean, expanded: Boolean,
+                leaf: Boolean, row: Int, hasFocus: Boolean,
+            ): java.awt.Component {
+                super.getTreeCellRendererComponent(tree, value, selected, expanded, leaf, row, hasFocus)
+                putClientProperty("html.disable", true)
+                val candidate = (value as? DefaultMutableTreeNode)?.userObject as? HitCandidate
+                if (candidate != null) {
+                    val name = candidate.composableName ?: candidate.role ?: "节点"
+                    val label = candidate.text ?: candidate.semanticsTag
+                    text = if (label.isNullOrBlank() || label == name) name
+                        else "$name · ${label.lineSequence().first().take(70)}"
+                }
+                return this
+            }
+        }
     }
-    private val candidateDetails = JBTextArea().apply {
-        isEditable = false
-        lineWrap = true
-        wrapStyleWord = true
+    private val propertyModel = object : DefaultTableModel(arrayOf("属性", "值"), 0) {
+        override fun isCellEditable(row: Int, column: Int) = false
+    }
+    private val propertyTable = object : JTable(propertyModel) {
+        override fun getToolTipText(event: MouseEvent): String? {
+            val row = rowAtPoint(event.point)
+            val column = columnAtPoint(event.point)
+            if (row < 0 || column != 1) return null
+            val value = getValueAt(row, column)?.toString()?.take(4096) ?: return null
+            val safe = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\n", "<br>")
+            return "<html><body style='width:320px'>$safe</body></html>"
+        }
+    }.apply {
+        tableHeader.reorderingAllowed = false
+        columnModel.getColumn(0).preferredWidth = 92
+        columnModel.getColumn(1).preferredWidth = 265
+        rowHeight = maxOf(rowHeight, getFontMetrics(font).height + 8)
+        fillsViewportHeight = true
+        setDefaultRenderer(Any::class.java, DefaultTableCellRenderer().apply {
+            putClientProperty("html.disable", true)
+        })
     }
     private val toolWindow = LocatorToolWindow(
-        projectRoot = java.io.File(project.basePath ?: "."),
+        projectRoot = File(project.basePath ?: "."),
         navigator = IdeNavigator(project),
     )
     private val screenshotCanvas = ScreenshotCanvas(::handleScreenshotClick)
-    private val zoomLabel = JBLabel("Fit").apply {
+    private val zoomLabel = JBLabel("适应").apply {
         horizontalAlignment = SwingConstants.CENTER
-        preferredSize = Dimension(56, 28)
-    }
-
-    private fun handleScreenshotClick(imageX: Int, imageY: Int) {
-        statusLabel.text = "Locating ($imageX, $imageY)..."
-        runInBackground {
-            val result = toolWindow.locateCandidates(imageX, imageY)
-            runOnUi {
-                screenshotCanvas.setCandidates(result.candidates)
-                candidateModel.removeAll()
-                candidateModel.add(result.candidates.map { CandidateRow(it.label, it) })
-                when {
-                    result.candidates.isEmpty() -> {
-                        screenshotCanvas.setSelectedCandidate(null)
-                        statusLabel.text = "No hit at ($imageX, $imageY)"
-                    }
-                    result.candidates.size == 1 -> {
-                        val candidate = result.candidates.first()
-                        screenshotCanvas.setSelectedCandidate(candidate)
-                        updateCandidateDetails(candidate)
-                        toolWindow.openCandidate(candidate)
-                        statusLabel.text = if (candidate.location?.isNavigable == true) {
-                            "Opened 1 candidate at ($imageX, $imageY)"
-                        } else {
-                            "Found 1 candidate at ($imageX, $imageY), but source was not resolved"
-                        }
-                    }
-                    else -> {
-                        val bestCandidate = result.candidates.firstOrNull { it.location?.isNavigable == true }
-                            ?: result.candidates.first()
-                        val selectedIndex = result.candidates.indexOf(bestCandidate)
-                        candidateList.selectedIndex = selectedIndex
-                        screenshotCanvas.setSelectedCandidate(bestCandidate)
-                        updateCandidateDetails(bestCandidate)
-                        if (bestCandidate.location?.isNavigable == true) {
-                            toolWindow.openCandidate(bestCandidate)
-                            statusLabel.text = "Opened best of ${result.candidates.size} candidates at ($imageX, $imageY)"
-                        } else {
-                            statusLabel.text = "Found ${result.candidates.size} candidates at ($imageX, $imageY), but source was not resolved"
-                        }
-                    }
-                }
-            }
-        }.onFailureUi { error ->
-            statusLabel.text = "Locate failed: ${error.message}"
-        }
+        preferredSize = Dimension(48, 24)
     }
 
     init {
-        val controls = JPanel().apply {
-            border = BorderFactory.createEmptyBorder(4, 4, 0, 4)
-            add(JBLabel("Device"))
-            add(deviceComboBox)
-
-            add(JButton("抓取").apply {
-                preferredSize = Dimension(88, 30)
-                addActionListener {
-                    statusLabel.text = "Capturing..."
-                    val requestedDevice = deviceComboBox.selectedItem as? DeviceDescriptor
-                    runInBackground {
-                        val selected = selectCaptureDevice(requestedDevice)
-                        runOnUi {
-                            if (deviceComboBox.selectedItem != selected) {
-                                deviceComboBox.selectedItem = selected
-                            }
-                        }
-                        toolWindow.selectDevice(selected)
-                        toolWindow.connect()
-                        refreshScreenshot()
-                    }.onFailureUi { error ->
-                        statusLabel.text = "Capture failed: ${error.message}"
-                    }
-                }
-            })
-        }
-
-        candidateList.addListSelectionListener {
-            val selected = candidateList.selectedValue?.candidate
-            screenshotCanvas.setSelectedCandidate(selected)
-            selected?.let(::updateCandidateDetails)
-        }
-
-        add(controls, BorderLayout.NORTH)
+        border = BorderFactory.createEmptyBorder(4, 6, 4, 6)
+        deviceComboBox.isEnabled = false
+        captureButton.isEnabled = false
+        captureButton.addActionListener { capture() }
         add(JPanel(BorderLayout(0, 4)).apply {
-            add(JPanel().apply {
-                add(JButton("适配").apply {
-                    addActionListener {
-                        screenshotCanvas.setZoomMode(ZoomMode.FitWidth)
-                        updateZoomLabel()
-                    }
-                })
-                add(JButton("-").apply {
-                    addActionListener {
-                        screenshotCanvas.zoomBy(0.85)
-                        updateZoomLabel()
-                    }
-                })
-                add(zoomLabel)
-                add(JButton("+").apply {
-                    addActionListener {
-                        screenshotCanvas.zoomBy(1.18)
-                        updateZoomLabel()
-                    }
-                })
-                add(JButton("100%").apply {
-                    addActionListener {
-                        screenshotCanvas.setZoomScale(1.0)
-                        updateZoomLabel()
-                    }
-                })
+            add(JPanel(BorderLayout(6, 0)).apply {
+                add(JBLabel("设备"), BorderLayout.WEST)
+                add(deviceComboBox, BorderLayout.CENTER)
+                add(captureButton, BorderLayout.EAST)
             }, BorderLayout.NORTH)
-            add(JBScrollPane(screenshotCanvas).apply {
-                preferredSize = Dimension(360, 720)
+            add(JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply {
+                add(zoomButton("适应") { screenshotCanvas.setZoomMode(ZoomMode.Fit) })
+                add(zoomButton("−") { screenshotCanvas.zoomBy(0.85) })
+                add(zoomLabel)
+                add(zoomButton("+") { screenshotCanvas.zoomBy(1.18) })
+                add(zoomButton("100%") { screenshotCanvas.setZoomScale(1.0) })
             }, BorderLayout.CENTER)
+        }, BorderLayout.NORTH)
+
+        hierarchyTree.addTreeSelectionListener {
+            when (val value = (hierarchyTree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject) {
+                is HitCandidate -> showCandidate(value)
+                is LocatorHierarchy.WindowEntry -> {
+                    showCandidate(null)
+                    showProperties(listOf("窗口" to value.toString(), "窗口 ID" to value.id.toString(),
+                        "层级" to value.layer.toString(), "节点数" to value.nodeCount.toString()))
+                }
+                else -> showCandidate(null)
+            }
+        }
+        hierarchyTree.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(event: MouseEvent) {
+                if (event.clickCount == 2 && hierarchyTree.getPathForLocation(event.x, event.y) != null) {
+                    selectedCandidate?.let(toolWindow::openCandidate)
+                }
+            }
+        })
+
+        val preview = JBScrollPane(screenshotCanvas).apply {
+            minimumSize = Dimension(132, 80)
+            preferredSize = Dimension(540, 425)
+        }
+        val inspection = OnePixelSplitter(true, "composeLocator.hierarchyProportion", 0.55f).apply {
+            firstComponent = section(hierarchyTitle, JBScrollPane(hierarchyTree), 245)
+            secondComponent = section(JBLabel("节点属性"), JBScrollPane(propertyTable), 180)
+            minimumSize = Dimension(200, 160)
+        }
+        add(OnePixelSplitter(false, "composeLocator.previewProportion", 0.55f).apply {
+            firstComponent = preview
+            secondComponent = inspection
         }, BorderLayout.CENTER)
-        add(JPanel(BorderLayout(0, 8)).apply {
-            preferredSize = Dimension(260, 0)
-            add(JBScrollPane(candidateList), BorderLayout.CENTER)
-            add(JBScrollPane(candidateDetails).apply {
-                preferredSize = Dimension(260, 180)
-            }, BorderLayout.SOUTH)
-        }, BorderLayout.EAST)
         add(statusLabel, BorderLayout.SOUTH)
 
-        statusLabel.text = "Refreshing devices..."
-        runInBackground {
-            refreshDevices()
-            setStatus("Ready. Click 抓取 to capture the current screen.")
-        }.onFailureUi { error ->
-            statusLabel.text = "Device refresh failed: ${error.message}"
+        runInBackground(onFailure = {
+            captureButton.isEnabled = true
+            showFailure("读取设备失败", it)
+        }) {
+            val devices = toolWindow.listDevices()
+            runOnUi {
+                setDevices(devices, null)
+                statusLabel.text = if (devices.isEmpty()) "连接设备后点击「抓取」" else "点击「抓取」查看设备画面和布局"
+                captureButton.isEnabled = true
+            }
         }
     }
 
-    private fun refreshScreenshot() {
-        val (capture, session) = toolWindow.captureScreenshot()
-        val viewModel = ScreenshotDecoder.decode(capture, session)
-        runOnUi {
-            screenshotCanvas.setScreenshot(viewModel)
-            screenshotCanvas.setCandidates(emptyList())
-            screenshotCanvas.setSelectedCandidate(null)
-            candidateModel.removeAll()
-            candidateDetails.text = ""
-            updateZoomLabel()
-            statusLabel.text = "Screenshot refreshed ${viewModel.captureLabel()}"
-        }
+    private fun section(title: JBLabel, content: JComponent, height: Int) = JPanel(BorderLayout(0, 4)).apply {
+        title.border = BorderFactory.createEmptyBorder(3, 4, 1, 4)
+        add(title, BorderLayout.NORTH)
+        add(content, BorderLayout.CENTER)
+        preferredSize = Dimension(365, height)
+        minimumSize = Dimension(175, 75)
     }
 
-    private fun refreshDevices() {
-        val devices = toolWindow.listDevices()
-        runOnUi {
-            val previous = deviceComboBox.selectedItem as? DeviceDescriptor
-            deviceComboBox.removeAllItems()
-            devices.forEach(deviceComboBox::addItem)
-            previous
-                ?.takeIf { old -> devices.any { it.serial == old.serial } }
-                ?.let { deviceComboBox.selectedItem = it }
-        }
-    }
-
-    private fun selectCaptureDevice(requestedDevice: DeviceDescriptor?): DeviceDescriptor {
-        val devices = toolWindow.listDevices()
-        runOnUi {
-            deviceComboBox.removeAllItems()
-            devices.forEach(deviceComboBox::addItem)
-        }
-        return requestedDevice
-            ?.let { requested -> devices.firstOrNull { it.serial == requested.serial } }
-            ?: devices.firstOrNull()
-            ?: error("No connected adb device/emulator.")
-    }
-
-    private fun updateZoomLabel() {
-        runOnUi {
+    private fun zoomButton(text: String, action: () -> Unit) = JButton(text).apply {
+        addActionListener {
+            action()
             zoomLabel.text = screenshotCanvas.zoomLabel()
         }
     }
 
-    private fun setStatus(text: String) {
-        runOnUi {
-            statusLabel.text = text
-        }
-    }
-
-    private fun ScreenshotViewModel.captureLabel(): String {
-        val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(capturedAtMillis))
-        return "at $time #${fingerprint.toUInt().toString(16).takeLast(6)}"
-    }
-
-    private fun updateCandidateDetails(candidate: HitCandidate) {
-        val location = candidate.location
-        candidateDetails.text = buildString {
-            appendLine("Label: ${candidate.label}")
-            appendLine("Composable: ${candidate.composableName ?: "n/a"}")
-            appendLine("Tag: ${candidate.semanticsTag ?: "n/a"}")
-            appendLine("Text: ${candidate.text ?: "n/a"}")
-            appendLine("Role: ${candidate.role ?: "n/a"}")
-            appendLine("Kind: ${candidate.kindLabel()}")
-            appendLine("Z-Index: ${candidate.zIndex}")
-            appendLine("Window: layer=${candidate.windowLayer}, id=${candidate.windowId}, title=${candidate.windowTitle ?: "n/a"}")
-            appendLine("Bounds: [${candidate.bounds.left}, ${candidate.bounds.top}, ${candidate.bounds.right}, ${candidate.bounds.bottom}]")
-            appendLine("SourceId: ${candidate.sourceId?.toString() ?: "n/a"}")
-            appendLine("Source: ${location?.relativePath ?: "n/a"}")
-            appendLine("Line: ${location?.takeIf { it.isNavigable }?.let { "${it.line}:${it.column}" } ?: "n/a"}")
-            appendLine("Navigation: ${toolWindow.sourceResolutionHint(candidate)}")
-            append("Symbol: ${location?.symbol ?: "n/a"}")
-        }
-    }
-
-    private fun HitCandidate.kindLabel(): String {
-        val parts = buildList {
-            if (flags and 1 != 0) add("semantics")
-            if (flags and 2 != 0) add("merged")
-            if (flags and 4 != 0) add("layout")
-            if (flags and 8 != 0) add("window")
-        }
-        return parts.ifEmpty { listOf("manual") }.joinToString("+")
-    }
-
-    private fun runInBackground(block: () -> Unit): AsyncUiResult {
-        val result = AsyncUiResult()
-        ApplicationManager.getApplication().executeOnPooledThread {
-            runCatching(block).onFailure { error ->
-                result.failure?.invoke(error)
+    private fun capture() {
+        val requested = deviceComboBox.selectedItem as? DeviceDescriptor
+        val request = ++requestId
+        captureInProgress = true
+        captureButton.isEnabled = false
+        statusLabel.text = "抓取中…"
+        runInBackground(onFailure = { error ->
+            finishCapture()
+            showFailure("抓取失败", error)
+        }) {
+            val devices = toolWindow.listDevices()
+            val selected = devices.firstOrNull { it.serial == requested?.serial }
+                ?: devices.firstOrNull() ?: error("未检测到已连接的 ADB 设备")
+            val (viewModel, snapshotResult) = synchronized(toolWindow) {
+                toolWindow.selectDevice(selected)
+                toolWindow.connect()
+                val (screenshot, session) = toolWindow.captureScreenshot()
+                ScreenshotDecoder.decode(screenshot, session) to runCatching { toolWindow.snapshot() }
+            }
+            runOnUi {
+                if (request != requestId) return@runOnUi
+                setDevices(devices, selected)
+                screenshotCanvas.setScreenshot(viewModel)
+                val snapshot = snapshotResult.getOrNull()
+                hasCapturedNodes = snapshot?.nodes?.isNotEmpty() == true
+                showHierarchy(snapshot)
+                zoomLabel.text = screenshotCanvas.zoomLabel()
+                finishCapture()
+                statusLabel.text = if (snapshotResult.isFailure) "画面已抓取。读取布局失败，可点击画面查看命中节点"
+                    else "已抓取 ${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(viewModel.capturedAtMillis))}"
             }
         }
-        return result
     }
 
-    private fun runOnUi(block: () -> Unit) {
-        ApplicationManager.getApplication().invokeLater(block)
+    private fun finishCapture() {
+        captureInProgress = false
+        captureButton.isEnabled = true
     }
 
-    private inner class AsyncUiResult {
-        var failure: ((Throwable) -> Unit)? = null
-
-        fun onFailureUi(block: (Throwable) -> Unit) {
-            failure = { error -> runOnUi { block(error) } }
+    private fun handleScreenshotClick(imageX: Int, imageY: Int) {
+        if (captureInProgress) return
+        val request = ++requestId
+        statusLabel.text = "正在定位 ($imageX, $imageY)…"
+        runInBackground(onFailure = { error ->
+            if (request == requestId) showFailure("定位失败", error)
+        }) {
+            val result = synchronized(toolWindow) { toolWindow.locateCandidates(imageX, imageY) }
+            runOnUi {
+                if (request != requestId) return@runOnUi
+                val candidate = result.candidates.firstOrNull { it.location?.isNavigable == true }
+                    ?: result.candidates.firstOrNull()
+                if (candidate == null) {
+                    hierarchyTree.clearSelection()
+                    showCandidate(null)
+                    statusLabel.text = "此处没有命中节点"
+                    return@runOnUi
+                }
+                if (!hasCapturedNodes) showHierarchy(LocatorSnapshot(result.candidates, false))
+                val path = hierarchy?.pathFor(candidate)
+                hierarchyTree.selectionPath = path
+                path?.let(hierarchyTree::scrollPathToVisible)
+                showCandidate(candidate)
+                if (candidate.location?.isNavigable == true) toolWindow.openCandidate(candidate)
+                statusLabel.text = "命中 ${result.candidates.size} 个节点"
+            }
         }
     }
+
+    private fun showHierarchy(snapshot: LocatorSnapshot?) {
+        showCandidate(null)
+        val tree = snapshot?.takeIf { it.nodes.isNotEmpty() }?.let(::LocatorHierarchy)
+        hierarchy = tree
+        val root = tree?.root ?: DefaultMutableTreeNode()
+        hierarchyTree.model = DefaultTreeModel(root)
+        hierarchyTitle.text = when {
+            snapshot == null -> "布局层级"
+            snapshot.hasHierarchy -> "布局层级 · ${snapshot.nodes.size} 个节点"
+            else -> "窗口分组 · 调试包未提供父子关系"
+        }
+        for (i in 0 until root.childCount) {
+            val window = root.getChildAt(i) as DefaultMutableTreeNode
+            hierarchyTree.expandPath(TreePath(window.path))
+            for (j in 0 until window.childCount) {
+                val windowRoot = window.getChildAt(j) as DefaultMutableTreeNode
+                if (!windowRoot.isLeaf) hierarchyTree.expandPath(TreePath(windowRoot.path))
+            }
+        }
+    }
+
+    private fun setDevices(devices: List<DeviceDescriptor>, preferred: DeviceDescriptor?) {
+        deviceComboBox.removeAllItems()
+        devices.forEach(deviceComboBox::addItem)
+        if (preferred != null) deviceComboBox.selectedItem = preferred
+        deviceComboBox.isEnabled = devices.isNotEmpty()
+    }
+
+    private fun showCandidate(candidate: HitCandidate?) {
+        selectedCandidate = candidate
+        screenshotCanvas.setSelectedCandidate(candidate)
+        showProperties(candidate?.let(::propertiesFor).orEmpty())
+    }
+
+    private fun showProperties(rows: List<Pair<String, String>>) {
+        propertyModel.rowCount = 0
+        rows.forEach { (name, value) -> propertyModel.addRow(arrayOf(name, value)) }
+    }
+
+    private fun propertiesFor(node: HitCandidate): List<Pair<String, String>> = buildList {
+        val b = node.bounds
+        val kind = buildList {
+            if (node.flags and 1 != 0) add("语义")
+            if (node.flags and 2 != 0) add("合并")
+            if (node.flags and 4 != 0) add("布局")
+            if (node.flags and 8 != 0) add("窗口根节点")
+        }.joinToString(" / ").ifBlank { "手动标记" }
+        add("组件" to (node.composableName ?: node.label))
+        add("类型" to kind)
+        node.text?.let { add("文本" to it) }
+        node.role?.let { add("角色" to it) }
+        node.semanticsTag?.let { add("测试标签" to it) }
+        add("尺寸" to "${b.right - b.left} × ${b.bottom - b.top} px")
+        add("边界" to "[${b.left}, ${b.top}, ${b.right}, ${b.bottom}]")
+        add("Z 轴" to node.zIndex.toString())
+        add("窗口" to (node.windowTitle ?: node.windowId.toString()))
+        add("窗口层级" to node.windowLayer.toString())
+        add("节点 ID" to node.id.toString())
+        node.parentId?.let { add("父节点 ID" to it.toString()) }
+        node.sourceId?.let { add("源码 ID" to it.toString()) }
+        node.location?.takeIf { it.isNavigable }?.let {
+            add("源码" to "${it.relativePath}:${it.line}:${it.column}")
+            it.symbol?.let { symbol -> add("符号" to symbol) }
+        }
+    }
+
+    private fun showFailure(action: String, error: Throwable) {
+        statusLabel.text = "$action。${error.message ?: error.javaClass.simpleName}"
+        statusLabel.toolTipText = statusLabel.text
+    }
+
+    private fun runInBackground(onFailure: (Throwable) -> Unit, action: () -> Unit) {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            runCatching(action).onFailure { error -> runOnUi { onFailure(error) } }
+        }
+    }
+
+    private fun runOnUi(action: () -> Unit) {
+        ApplicationManager.getApplication().invokeLater(action)
+    }
 }
 
-private data class CandidateRow(
-    val label: String,
-    val candidate: dev.codelocator.studio.model.HitCandidate,
-) {
-    override fun toString(): String = label
-}
+
 
 private enum class ZoomMode {
-    FitWidth,
+    Fit,
     Manual,
 }
 
 private class ScreenshotCanvas(
     private val onClick: (x: Int, y: Int) -> Unit,
-) : JComponent() {
+) : JComponent(), Scrollable {
     private var model: ScreenshotViewModel? = null
-    private var candidates: List<HitCandidate> = emptyList()
     private var selectedCandidate: HitCandidate? = null
-    private var zoomMode: ZoomMode = ZoomMode.FitWidth
+    private var zoomMode: ZoomMode = ZoomMode.Fit
     private var manualScale: Double = 1.0
 
     init {
@@ -349,7 +390,7 @@ private class ScreenshotCanvas(
 
     fun zoomBy(factor: Double) {
         val current = model
-        val base = if (zoomMode == ZoomMode.FitWidth && current != null) {
+        val base = if (zoomMode == ZoomMode.Fit && current != null) {
             fitScaleFor(current.image)
         } else {
             manualScale
@@ -359,13 +400,8 @@ private class ScreenshotCanvas(
 
     fun zoomLabel(): String {
         val current = model
-        if (zoomMode == ZoomMode.FitWidth) return "Fit"
+        if (zoomMode == ZoomMode.Fit) return "适应"
         return "${(effectiveScale(current?.image) * 100).toInt()}%"
-    }
-
-    fun setCandidates(candidates: List<HitCandidate>) {
-        this.candidates = candidates
-        repaint()
     }
 
     fun setSelectedCandidate(candidate: HitCandidate?) {
@@ -383,17 +419,31 @@ private class ScreenshotCanvas(
             placement.y,
             null,
         )
-        paintCandidateOverlays(graphics as Graphics2D, placement)
+        paintSelectionOutline(graphics as Graphics2D, placement)
     }
 
     override fun getPreferredSize(): Dimension {
-        val current = model ?: return preferredSize
+        if (zoomMode == ZoomMode.Fit) return super.getPreferredSize()
+        val current = model ?: return super.getPreferredSize()
         val scale = effectiveScale(current.image)
         return Dimension(
             (current.image.width * scale).toInt().coerceAtLeast(DEFAULT_WIDTH),
             (current.image.height * scale).toInt().coerceAtLeast(DEFAULT_HEIGHT),
         )
     }
+
+    override fun getPreferredScrollableViewportSize(): Dimension = preferredSize
+
+    override fun getScrollableUnitIncrement(visibleRect: Rectangle, orientation: Int, direction: Int) = 24
+
+    override fun getScrollableBlockIncrement(visibleRect: Rectangle, orientation: Int, direction: Int) =
+        if (orientation == SwingConstants.HORIZONTAL) visibleRect.width else visibleRect.height
+
+    override fun getScrollableTracksViewportWidth() =
+        zoomMode == ZoomMode.Fit || ((parent as? JViewport)?.width ?: 0) >= preferredSize.width
+
+    override fun getScrollableTracksViewportHeight() =
+        zoomMode == ZoomMode.Fit || ((parent as? JViewport)?.height ?: 0) >= preferredSize.height
 
     private fun placementFor(image: BufferedImage): ImagePlacement {
         val scale = effectiveScale(image)
@@ -405,7 +455,7 @@ private class ScreenshotCanvas(
     }
 
     private fun effectiveScale(image: BufferedImage?): Double {
-        return if (zoomMode == ZoomMode.FitWidth && image != null) {
+        return if (zoomMode == ZoomMode.Fit && image != null) {
             fitScaleFor(image)
         } else {
             manualScale
@@ -413,23 +463,31 @@ private class ScreenshotCanvas(
     }
 
     private fun fitScaleFor(image: BufferedImage): Double {
-        return minOf(1.0, DEFAULT_WIDTH / image.width.toDouble())
+        val viewport = (parent as? JViewport)?.extentSize
+        val availableWidth = (viewport?.width ?: width).takeIf { it > 0 } ?: DEFAULT_WIDTH
+        val availableHeight = (viewport?.height ?: height).takeIf { it > 0 } ?: DEFAULT_HEIGHT
+        return minOf(1.0, availableWidth / image.width.toDouble(), availableHeight / image.height.toDouble())
     }
 
-    private fun paintCandidateOverlays(graphics: Graphics2D, placement: ImagePlacement) {
-        if (candidates.isEmpty()) return
-        graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        candidates.forEachIndexed { index, candidate ->
-            val bounds = candidate.bounds
-            val x = placement.x + (bounds.left * placement.scale).toInt()
-            val y = placement.y + (bounds.top * placement.scale).toInt()
-            val width = ((bounds.right - bounds.left) * placement.scale).toInt().coerceAtLeast(1)
-            val height = ((bounds.bottom - bounds.top) * placement.scale).toInt().coerceAtLeast(1)
-            val selected = candidate == selectedCandidate || (selectedCandidate == null && index == 0)
-            graphics.color = if (selected) Color(0xE2, 0x58, 0x22, 96) else Color(0x28, 0x7D, 0x8E, 72)
-            graphics.fillRoundRect(x, y, width, height, 12, 12)
-            graphics.color = if (selected) Color(0x8C, 0x2D, 0x04) else Color(0x0D, 0x47, 0x56)
-            graphics.drawRoundRect(x, y, width, height, 12, 12)
+    private fun paintSelectionOutline(graphics: Graphics2D, placement: ImagePlacement) {
+        val bounds = selectedCandidate?.bounds ?: return
+        val screenshot = Rectangle(placement.x, placement.y, placement.width, placement.height)
+        val left = (bounds.left * placement.scale).toInt()
+        val top = (bounds.top * placement.scale).toInt()
+        val right = (bounds.right * placement.scale).toInt()
+        val bottom = (bounds.bottom * placement.scale).toInt()
+        val outline = Rectangle(placement.x + left, placement.y + top, right - left, bottom - top)
+            .intersection(screenshot)
+        if (outline.isEmpty) return
+
+        val overlay = graphics.create() as Graphics2D
+        try {
+            overlay.clip(screenshot)
+            overlay.color = Color(0xE2, 0x58, 0x22)
+            overlay.stroke = BasicStroke(2f)
+            overlay.drawRect(outline.x, outline.y, outline.width - 1, outline.height - 1)
+        } finally {
+            overlay.dispose()
         }
     }
 
