@@ -4,7 +4,7 @@ plugins {
     kotlin("jvm")
 }
 
-version = "0.1.4-rabbit3-local.4"
+version = "0.1.4-rabbit3-local.5"
 
 kotlin {
     jvmToolchain(17)

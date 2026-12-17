@@ -1,4 +1,4 @@
 package com.intellij.openapi.vfs;
 
-public interface VirtualFile {
+public abstract class VirtualFile {
 }

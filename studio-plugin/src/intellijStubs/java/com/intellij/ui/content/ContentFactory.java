@@ -2,15 +2,10 @@ package com.intellij.ui.content;
 
 import javax.swing.JComponent;
 
-public class ContentFactory {
-    public static ContentFactory getInstance() {
-        return new ContentFactory();
+public interface ContentFactory {
+    static ContentFactory getInstance() {
+        return (component, displayName, isLockable) -> new Content() {};
     }
 
-    public Content createContent(JComponent component, String displayName, boolean isLockable) {
-        return new StubContent();
-    }
-
-    private static final class StubContent implements Content {
-    }
+    Content createContent(JComponent component, String displayName, boolean isLockable);
 }

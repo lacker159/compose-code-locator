@@ -1,27 +1,28 @@
 package com.intellij.ui;
 
 import javax.swing.JComponent;
-import javax.swing.JSplitPane;
+import javax.swing.JPanel;
 
-public class OnePixelSplitter extends JSplitPane {
+public class OnePixelSplitter extends JPanel {
+    private JComponent firstComponent;
+    private JComponent secondComponent;
+
     public OnePixelSplitter(boolean vertical, String key, float proportion) {
-        super(vertical ? VERTICAL_SPLIT : HORIZONTAL_SPLIT);
-        setResizeWeight(proportion);
     }
 
     public void setFirstComponent(JComponent component) {
-        setLeftComponent(component);
+        this.firstComponent = component;
     }
 
     public JComponent getFirstComponent() {
-        return (JComponent) getLeftComponent();
+        return firstComponent;
     }
 
     public void setSecondComponent(JComponent component) {
-        setRightComponent(component);
+        this.secondComponent = component;
     }
 
     public JComponent getSecondComponent() {
-        return (JComponent) getRightComponent();
+        return secondComponent;
     }
 }

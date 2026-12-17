@@ -1,7 +1,9 @@
 package com.intellij.openapi.application;
 
+import java.util.concurrent.Future;
+
 public interface Application {
-    void executeOnPooledThread(Runnable runnable);
+    Future<?> executeOnPooledThread(Runnable runnable);
 
     void invokeLater(Runnable runnable);
 }
